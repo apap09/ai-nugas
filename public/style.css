@@ -407,6 +407,51 @@ i[data-lucide], svg.lucide {
   font-size: 10px;
   color: var(--text-dim);
 }
+/* SWITCH BATCH (bawah upload / kolom teks) */
+.batch-row { padding: 8px 14px 4px; }
+.switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+}
+.switch-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.switch-title { font-size: 12px; color: var(--text-main); }
+.switch-desc { font-size: 10px; line-height: 1.4; color: var(--text-dim); }
+.switch-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+.switch-track {
+  position: relative;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 18px;
+  background: var(--bg-main);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  transition: background 0.15s, border-color 0.15s;
+}
+.switch-track::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  background: var(--text-dim);
+  border-radius: 50%;
+  transition: transform 0.15s, background 0.15s;
+}
+.switch-row:hover .switch-track { border-color: var(--text-dim); }
+.switch-input:checked + .switch-track { background: var(--accent); border-color: var(--accent); }
+.switch-input:checked + .switch-track::after { transform: translateX(14px); background: #fff; }
+.switch-input:focus-visible + .switch-track { outline: 1px solid var(--text-main); outline-offset: 2px; }
+
 .text-hint.ready { color: var(--green); }
 .text-counter.full { color: var(--red); }
 

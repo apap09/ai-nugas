@@ -97,6 +97,7 @@ export class Generator extends DurableObject {
         materi,
         jumlahSoal,
         modelId: msg.provider,
+        batch: msg.batch === true, // default mati: 1 panggilan AI, tanpa soal berulang antar batch
         env: this.env,
         signal: this.abortController.signal,
         onProgress: (p) => send(ws, { type: 'progress', ...p })

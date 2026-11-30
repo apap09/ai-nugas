@@ -72,7 +72,8 @@ async function fetchWithTimeout(url, options, timeoutMs) {
 }
 
 // ====== GEMINI (untuk model spesifik) ======
-async function callGeminiForModel(prompt, specificModel) {
+// full = true: mode tanpa batch (semua soal 1 panggilan), batas jawaban lebih besar
+async function callGeminiForModel(prompt, specificModel, full) {
   if (!GEMINI_KEY) throw new Error('NO_KEY');
   const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + specificModel + ':generateContent?key=' + GEMINI_KEY;
   console.log('[Gemini] ' + specificModel);
@@ -84,7 +85,7 @@ async function callGeminiForModel(prompt, specificModel) {
       generationConfig: {
         temperature: 0.4,
         responseMimeType: 'application/json',
-        maxOutputTokens: 8192
+        maxOutputTokens: full ? 16384 : 8192
       }
     })
   }, 55000);
@@ -107,7 +108,7 @@ async function callGeminiForModel(prompt, specificModel) {
 }
 
 // ====== GROQ (untuk model spesifik) ======
-async function callGroqForModel(prompt, specificModel) {
+async function callGroqForModel(prompt, specificModel, full) {
   if (!GROQ_KEY) throw new Error('NO_KEY');
   console.log('[Groq] ' + specificModel);
   const response = await fetchWithTimeout('https://api.groq.com/openai/v1/chat/completions', {
@@ -124,9 +125,9 @@ async function callGroqForModel(prompt, specificModel) {
       ],
       temperature: 0.3,
       response_format: { type: 'json_object' },
-      max_tokens: 8000
+      max_tokens: full ? 16000 : 8000
     })
-  }, 20000);
+  }, full ? 50000 : 20000);
 
   const rawText = await response.text();
   let data;
@@ -158,7 +159,7 @@ function getAvailableProviders() {
         id: m,
         label: m,
         provider: 'Groq',
-        fn: function(prompt) { return callGroqForModel(prompt, m); },
+        fn: function(prompt, full) { return callGroqForModel(prompt, m, full); },
         hasKey: true
       });
     });
@@ -170,7 +171,7 @@ function getAvailableProviders() {
         id: m,
         label: m,
         provider: 'Gemini',
-        fn: function(prompt) { return callGeminiForModel(prompt, m); },
+        fn: function(prompt, full) { return callGeminiForModel(prompt, m, full); },
         hasKey: true
       });
     });
@@ -191,7 +192,7 @@ app.get('/api/providers', (req, res) => {
   res.json({ providers, default: def ? def.id : null });
 });
 
-async function callAIWithProvider(prompt, modelId) {
+async function callAIWithProvider(prompt, modelId, full) {
   const providers = getAvailableProviders();
   if (providers.length === 0) throw new Error('Tidak ada model AI yang tersedia.');
 
@@ -201,7 +202,7 @@ async function callAIWithProvider(prompt, modelId) {
     console.warn('[Model] "' + modelId + '" tidak ditemukan, pakai default: ' + provider.id);
   }
 
-  const result = await provider.fn(prompt);
+  const result = await provider.fn(prompt, full);
   return { text: result, provider: provider.id, providerName: provider.provider };
 }
 
@@ -233,11 +234,13 @@ function parseAIResponse(raw) {
   }
 }
 
-// ====== GENERATE DENGAN BATCHING ======
-async function generateWithBatching(materi, jumlahSoalDiminta, modelId) {
-  if (jumlahSoalDiminta <= BATCH_SIZE) {
+// ====== GENERATE (BATCH OPSIONAL) ======
+// batch = false: semua soal dibuat dalam 1 panggilan AI (tidak ada soal berulang antar batch).
+// batch = true : dipecah per BATCH_SIZE soal.
+async function generateWithBatching(materi, jumlahSoalDiminta, modelId, batch) {
+  if (!batch || jumlahSoalDiminta <= BATCH_SIZE) {
     const prompt = buildPrompt(materi, jumlahSoalDiminta);
-    const result = await callAIWithProvider(prompt, modelId);
+    const result = await callAIWithProvider(prompt, modelId, !batch);
     const parsed = parseAIResponse(result.text);
 
     if (parsed.soal && Array.isArray(parsed.soal)) {
@@ -313,7 +316,8 @@ app.post('/api/generate', upload.single('file'), async (req, res) => {
     if (getAvailableProviders().length === 0) return res.status(500).json({ error: 'Tidak ada API key.' });
 
     const materi = text.slice(0, 25000);
-    const result = await generateWithBatching(materi, jumlahSoalDiminta, modelId);
+    const batch = req.body.batch === true || req.body.batch === 'true'; // default mati
+    const result = await generateWithBatching(materi, jumlahSoalDiminta, modelId, batch);
 
     res.json({ success: true, data: result.data, provider: result.provider, providerName: result.providerName });
   } catch (err) {

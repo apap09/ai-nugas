@@ -3,6 +3,9 @@
 import assert from 'node:assert/strict';
 import { generateWithBatching, getAvailableProviders, parseAIResponse } from '../src/generate.js';
 
+// Tes lama menguji perilaku batch, jadi dipanggil dengan batch: true (default sebenarnya: mati).
+const gen = (o) => generateWithBatching({ batch: true, ...o });
+
 const realFetch = globalThis.fetch;
 let calls = [];
 
@@ -21,7 +24,7 @@ function mockGroq(delayMs) {
     const body = JSON.parse(opts.body);
     const prompt = body.messages[1].content;
     const n = Number(/TEPAT (\d+) SOAL/.exec(prompt)[1]);
-    calls.push({ url, n });
+    calls.push({ url, n, maxTokens: body.max_tokens });
     await new Promise(r => setTimeout(r, delayMs));
     if (opts.signal && opts.signal.aborted) throw new Error('aborted');
     const content = JSON.stringify({ mode: 'buat_dari_materi', jumlah_opsi: 4, judul: 'Tes', soal: soal(n) });
@@ -39,7 +42,7 @@ async function run(name, fn) {
 await run('25 soal dipecah 3 batch (10,10,5) dan progress dilaporkan', async () => {
   mockGroq(30);
   const progress = [];
-  const r = await generateWithBatching({
+  const r = await gen({
     materi: 'x'.repeat(100), jumlahSoal: 25, modelId: 'openai/gpt-oss-20b',
     env: { GROQ_API_KEY: 'k' }, onProgress: p => progress.push(p)
   });
@@ -56,19 +59,19 @@ await run('proses lama (di atas 60 detik di Vercel) tidak dipotong oleh kode', a
   // jeda 300ms x 3 batch dipakai sebagai wakil; tidak ada batas 60 detik di generate.js
   mockGroq(300);
   const t0 = Date.now();
-  await generateWithBatching({ materi: 'x'.repeat(100), jumlahSoal: 30, modelId: 'openai/gpt-oss-120b', env: { GROQ_API_KEY: 'k' } });
+  await gen({ materi: 'x'.repeat(100), jumlahSoal: 30, modelId: 'openai/gpt-oss-120b', env: { GROQ_API_KEY: 'k' } });
   assert.ok(Date.now() - t0 >= 900);
 });
 
 await run('model tidak dikenal -> pakai model pertama yang tersedia', async () => {
   mockGroq(1);
-  const r = await generateWithBatching({ materi: 'x'.repeat(100), jumlahSoal: 3, modelId: 'model-ngawur', env: { GROQ_API_KEY: 'k' } });
+  const r = await gen({ materi: 'x'.repeat(100), jumlahSoal: 3, modelId: 'model-ngawur', env: { GROQ_API_KEY: 'k' } });
   assert.equal(r.provider, 'openai/gpt-oss-120b');
 });
 
 await run('tanpa API key -> error jelas', async () => {
   await assert.rejects(
-    generateWithBatching({ materi: 'x'.repeat(100), jumlahSoal: 3, modelId: 'a', env: {} }),
+    gen({ materi: 'x'.repeat(100), jumlahSoal: 3, modelId: 'a', env: {} }),
     /Tidak ada API key/
   );
 });
@@ -82,7 +85,7 @@ await run('Groq didaftar sebelum Gemini', async () => {
 await run('pembatalan dari luar menghentikan batch berikutnya', async () => {
   mockGroq(50);
   const ac = new AbortController();
-  const p = generateWithBatching({
+  const p = gen({
     materi: 'x'.repeat(100), jumlahSoal: 30, modelId: 'openai/gpt-oss-120b',
     env: { GROQ_API_KEY: 'k' }, signal: ac.signal,
     onProgress: pr => { if (pr.batch === 1 && pr.soalSelesai === 10) ac.abort(); }
@@ -107,7 +110,7 @@ function mockCampur({ gagalGemini, groqOk = true }) {
       ? JSON.parse(opts.body).contents[0].parts[0].text
       : JSON.parse(opts.body).messages[1].content;
     const n = Number(/TEPAT (\d+) SOAL/.exec(prompt)[1]);
-    calls.push({ host: isGemini ? 'gemini' : 'groq', n });
+    calls.push({ host: isGemini ? 'gemini' : 'groq', n, maxTokens: isGemini ? JSON.parse(opts.body).generationConfig.maxOutputTokens : JSON.parse(opts.body).max_tokens });
     const body = JSON.stringify({ judul: 'T', soal: soal(n) });
 
     if (isGemini) {
@@ -127,7 +130,7 @@ const ENV_DUA = { GROQ_API_KEY: 'k', GEMINI_API_KEY: 'k' };
 await run('503 high demand di Gemini dicoba ulang lalu berhasil (tanpa pindah model)', async () => {
   mockCampur({ gagalGemini: 2 });
   const infos = [];
-  const r = await generateWithBatching({
+  const r = await gen({
     materi: 'x'.repeat(100), jumlahSoal: 10, modelId: 'gemini-3.1-flash-lite', env: ENV_DUA,
     retryDelaysMs: [1, 1], onProgress: p => { if (p.info) infos.push(p.info); }
   });
@@ -140,7 +143,7 @@ await run('503 high demand di Gemini dicoba ulang lalu berhasil (tanpa pindah mo
 
 await run('Gemini terus sibuk -> batch dipindah ke Groq dan hasil tetap lengkap 50 soal', async () => {
   mockCampur({ gagalGemini: 999 });
-  const r = await generateWithBatching({
+  const r = await gen({
     materi: 'x'.repeat(100), jumlahSoal: 50, modelId: 'gemini-3.1-flash-lite', env: ENV_DUA, retryDelaysMs: [1, 1]
   });
   assert.equal(r.data.soal.length, 50);
@@ -151,7 +154,7 @@ await run('Gemini terus sibuk -> batch dipindah ke Groq dan hasil tetap lengkap 
 await run('semua model sibuk -> error jelas, bukan menggantung', async () => {
   mockCampur({ gagalGemini: 999, groqOk: false });
   await assert.rejects(
-    generateWithBatching({ materi: 'x'.repeat(100), jumlahSoal: 10, modelId: 'gemini-3.1-flash-lite', env: ENV_DUA, retryDelaysMs: [1] }),
+    gen({ materi: 'x'.repeat(100), jumlahSoal: 10, modelId: 'gemini-3.1-flash-lite', env: ENV_DUA, retryDelaysMs: [1] }),
     /Semua model sedang sibuk/
   );
 });
@@ -162,10 +165,45 @@ await run('pembatalan saat menunggu retry berhenti cepat', async () => {
   setTimeout(() => ac.abort(), 30);
   const t0 = Date.now();
   await assert.rejects(
-    generateWithBatching({ materi: 'x'.repeat(100), jumlahSoal: 10, modelId: 'gemini-3.1-flash-lite', env: ENV_DUA, retryDelaysMs: [5000], signal: ac.signal }),
+    gen({ materi: 'x'.repeat(100), jumlahSoal: 10, modelId: 'gemini-3.1-flash-lite', env: ENV_DUA, retryDelaysMs: [5000], signal: ac.signal }),
     /Dibatalkan/
   );
   assert.ok(Date.now() - t0 < 1000);
+});
+
+// ====== BATCH OPSIONAL (default mati) ======
+await run('batch mati (default): 50 soal = 1 panggilan AI dengan batas token besar', async () => {
+  mockGroq(5);
+  const progress = [];
+  const r = await generateWithBatching({
+    materi: 'x'.repeat(100), jumlahSoal: 50, modelId: 'openai/gpt-oss-120b',
+    env: { GROQ_API_KEY: 'k' }, onProgress: p => progress.push(p)
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].n, 50);
+  assert.equal(calls[0].maxTokens, 16000);
+  assert.equal(r.data.soal.length, 50);
+  assert.ok(progress.every(p => p.totalBatch === 1));
+});
+
+await run('batch nyala: batas token tetap kecil (8000) per batch', async () => {
+  mockGroq(5);
+  await generateWithBatching({
+    materi: 'x'.repeat(100), jumlahSoal: 20, modelId: 'openai/gpt-oss-120b',
+    env: { GROQ_API_KEY: 'k' }, batch: true
+  });
+  assert.deepEqual(calls.map(c => c.n), [10, 10]);
+  assert.ok(calls.every(c => c.maxTokens === 8000));
+});
+
+await run('batch mati di Gemini memakai maxOutputTokens 16384', async () => {
+  mockCampur({ gagalGemini: 0 });
+  await generateWithBatching({
+    materi: 'x'.repeat(100), jumlahSoal: 30, modelId: 'gemini-3.1-flash-lite', env: ENV_DUA
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].host, 'gemini');
+  assert.equal(calls[0].maxTokens, 16384);
 });
 
 console.log(process.exitCode ? '\nAda tes yang gagal.' : '\nSemua tes lolos.');

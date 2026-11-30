@@ -21,6 +21,12 @@ export const MAX_SOAL = 50;
 const GEMINI_TIMEOUT_MS = 150000;
 const GROQ_TIMEOUT_MS = 90000;
 
+// Batas panjang jawaban AI per panggilan.
+//  - BATCH: untuk 1 batch (maks 10 soal), sama seperti sebelumnya
+//  - FULL : untuk mode tanpa batch, semua soal dalam 1 panggilan (50 soal bisa > 8.000 token)
+const OUTPUT_TOKENS_BATCH = { gemini: 8192, groq: 8000 };
+const OUTPUT_TOKENS_FULL = { gemini: 16384, groq: 16000 };
+
 export function buildPrompt(materi, jumlahSoal) {
   return 'Kamu adalah AI pembuat soal ujian yang AKURAT dan TELITI.\n\n' +
     'TUGAS: Analisis materi berikut, lalu hasilkan soal kuis pilihan ganda.\n\n' +
@@ -70,7 +76,7 @@ async function fetchWithTimeout(url, options, timeoutMs, signal) {
   }
 }
 
-async function callGemini(prompt, model, key, signal) {
+async function callGemini(prompt, model, key, signal, maxTokens = OUTPUT_TOKENS_BATCH.gemini) {
   if (!key) throw new Error('NO_KEY');
   const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent?key=' + key;
   const response = await fetchWithTimeout(url, {
@@ -78,7 +84,7 @@ async function callGemini(prompt, model, key, signal) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: { temperature: 0.4, responseMimeType: 'application/json', maxOutputTokens: 8192 }
+      generationConfig: { temperature: 0.4, responseMimeType: 'application/json', maxOutputTokens: maxTokens }
     })
   }, GEMINI_TIMEOUT_MS, signal);
 
@@ -97,7 +103,7 @@ async function callGemini(prompt, model, key, signal) {
   return text;
 }
 
-async function callGroq(prompt, model, key, signal) {
+async function callGroq(prompt, model, key, signal, maxTokens = OUTPUT_TOKENS_BATCH.groq) {
   if (!key) throw new Error('NO_KEY');
   const response = await fetchWithTimeout('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
@@ -110,7 +116,7 @@ async function callGroq(prompt, model, key, signal) {
       ],
       temperature: 0.3,
       response_format: { type: 'json_object' },
-      max_tokens: 8000
+      max_tokens: maxTokens
     })
   }, GROQ_TIMEOUT_MS, signal);
 
@@ -135,12 +141,14 @@ export function getAvailableProviders(env) {
 
   if (groqKey) {
     GROQ_MODELS.forEach(m => list.push({
-      id: m, provider: 'Groq', fn: (prompt, signal) => callGroq(prompt, m, groqKey, signal)
+      id: m, provider: 'Groq', kind: 'groq',
+      fn: (prompt, signal, maxTokens) => callGroq(prompt, m, groqKey, signal, maxTokens)
     }));
   }
   if (geminiKey) {
     GEMINI_MODELS.forEach(m => list.push({
-      id: m, provider: 'Gemini', fn: (prompt, signal) => callGemini(prompt, m, geminiKey, signal)
+      id: m, provider: 'Gemini', kind: 'gemini',
+      fn: (prompt, signal, maxTokens) => callGemini(prompt, m, geminiKey, signal, maxTokens)
     }));
   }
   return list;
@@ -203,7 +211,8 @@ function sleep(ms, signal) {
   });
 }
 
-async function panggilDenganCadangan({ prompt, utama, semua, signal, notify, retryDelays }) {
+// tokens = { gemini, groq }: batas jawaban per jenis model (lihat OUTPUT_TOKENS_*)
+async function panggilDenganCadangan({ prompt, utama, semua, signal, notify, retryDelays, tokens }) {
   const urutan = [utama, ...semua.filter(p => p.id !== utama.id)];
   let errTerakhir = null;
 
@@ -213,7 +222,7 @@ async function panggilDenganCadangan({ prompt, utama, semua, signal, notify, ret
     for (let percobaan = 0; percobaan <= retryDelays.length; percobaan++) {
       if (signal && signal.aborted) throw new Error('Dibatalkan.');
       try {
-        const text = await prov.fn(prompt, signal);
+        const text = await prov.fn(prompt, signal, tokens[prov.kind]);
         return { text, provider: prov };
       } catch (err) {
         errTerakhir = err;
@@ -243,8 +252,10 @@ function lengkapiPenjelasan(soal) {
 }
 
 // Sama dengan generateWithBatching di api/index.js, ditambah onProgress dan signal.
+// batch = false (default): semua soal dibuat dalam 1 panggilan AI, jadi tidak ada soal berulang antar batch.
+// batch = true : dipecah per BATCH_SIZE soal; lebih tahan jawaban terpotong, tapi antar batch bisa berulang.
 // onProgress({ batch, totalBatch, soalSelesai, totalSoal }) dipanggil sebelum dan sesudah tiap batch.
-export async function generateWithBatching({ materi, jumlahSoal, modelId, env, onProgress, signal, retryDelaysMs }) {
+export async function generateWithBatching({ materi, jumlahSoal, modelId, env, batch = false, onProgress, signal, retryDelaysMs }) {
   const providers = getAvailableProviders(env);
   if (providers.length === 0) throw new Error('Tidak ada API key.');
 
@@ -254,10 +265,13 @@ export async function generateWithBatching({ materi, jumlahSoal, modelId, env, o
   const retryDelays = Array.isArray(retryDelaysMs) ? retryDelaysMs : RETRY_DELAYS_MS;
   const progress = typeof onProgress === 'function' ? onProgress : () => {};
 
+  const ukuranBatch = batch ? BATCH_SIZE : jumlahSoal;
+  const tokens = batch ? OUTPUT_TOKENS_BATCH : OUTPUT_TOKENS_FULL;
+
   const batches = [];
   let sisa = jumlahSoal;
   while (sisa > 0) {
-    const n = Math.min(sisa, BATCH_SIZE);
+    const n = Math.min(sisa, ukuranBatch);
     batches.push(n);
     sisa -= n;
   }
@@ -278,6 +292,7 @@ export async function generateWithBatching({ materi, jumlahSoal, modelId, env, o
       semua: providers,
       signal,
       retryDelays,
+      tokens,
       notify: (info) => progress({ batch: i + 1, totalBatch: batches.length, soalSelesai: semuaSoal.length, totalSoal: jumlahSoal, info })
     });
     dipakai = hasil.provider;

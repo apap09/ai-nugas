@@ -412,6 +412,20 @@ function setInputMode(mode) {
   refreshIcons();
 }
 
+// ====== TOGGLE BATCH ======
+// Mati (default): semua soal dibuat dalam 1 panggilan AI, jadi tidak ada soal berulang antar batch.
+// Nyala: dipecah per 10 soal; lebih tahan jawaban terpotong, tapi soal antar batch bisa berulang.
+const batchToggle = $('batchToggle');
+const batchDesc = $('batchDesc');
+const BATCH_DESC_OFF = 'Nonaktif: 1x panggilan AI, soal tidak berulang.';
+const BATCH_DESC_ON = 'Aktif: dipecah per 10 soal. Lebih tahan terpotong, tapi soal bisa berulang.';
+
+batchToggle.onchange = () => {
+  playClickSfx();
+  batchToggle.setAttribute('aria-checked', String(batchToggle.checked));
+  batchDesc.textContent = batchToggle.checked ? BATCH_DESC_ON : BATCH_DESC_OFF;
+};
+
 modeText.onclick = () => setInputMode('text');
 modeUpload.onclick = () => setInputMode('upload');
 materiInput.oninput = handleTextInput;
@@ -568,25 +582,27 @@ function generateViaWebSocket(payload) {
 btnGenerate.onclick = async () => {
   const jumlahSoal = parseInt($('jumlahSoal').value) || 10;
   const modelId = aiProvider.value || 'gemini-3.8-flash';
+  const batch = batchToggle.checked;
 
   isGenerating = true;
   btnGenerate.disabled = true;
   btnGenerate.innerHTML = '<span class="spinner"></span> Memproses...';
   setStatus('AI menganalisis...', 'yellow');
   log(`Diproses ke model ${modelId}...`, 'warn');
+  if (batch) log('Batch aktif: dipecah per 10 soal.', 'dim');
 
   try {
     let json;
 
     if (GENERATE_WS_URL) {
       // Jalur WebSocket (Cloudflare Durable Object): tidak kena batas durasi Vercel
-      json = await generateViaWebSocket({ text: getActiveMateri(), jumlahSoal, provider: modelId });
+      json = await generateViaWebSocket({ text: getActiveMateri(), jumlahSoal, provider: modelId, batch });
     } else {
       // Jalur lama (Vercel /api/generate)
       const res = await fetch('/api/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: getActiveMateri(), jumlahSoal, provider: modelId })
+        body: JSON.stringify({ text: getActiveMateri(), jumlahSoal, provider: modelId, batch })
       });
 
       const rawText = await res.text();
@@ -610,6 +626,9 @@ btnGenerate.onclick = async () => {
 
     log(`AI selesai via ${json.provider || modelId}! Mode: ${json.data.mode}`, 'ok');
     log(`${json.data.soal.length} soal berhasil dibuat.`, 'ok');
+    if (json.data.mode === 'buat_dari_materi' && json.data.soal.length < jumlahSoal) {
+      log(`Peringatan: AI hanya menghasilkan ${json.data.soal.length} dari ${jumlahSoal} soal. Coba generate lagi, atau aktifkan Batch.`, 'warn');
+    }
 
     switchTab('kuis');
     renderQuiz();
