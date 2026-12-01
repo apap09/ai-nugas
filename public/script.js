@@ -417,7 +417,7 @@ function setInputMode(mode) {
 // Nyala: dipecah per 10 soal; lebih tahan jawaban terpotong, tapi soal antar batch bisa berulang.
 const batchToggle = $('batchToggle');
 const batchDesc = $('batchDesc');
-const BATCH_DESC_OFF = 'Nonaktif: 1x panggilan AI, soal tidak berulang.';
+const BATCH_DESC_OFF = 'better off, on ngebikin soal duplikat tpi hemat token :>';
 const BATCH_DESC_ON = 'Aktif: dipecah per 10 soal. Lebih tahan terpotong, tapi soal bisa berulang.';
 
 batchToggle.onchange = () => {
