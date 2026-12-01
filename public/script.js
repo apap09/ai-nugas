@@ -418,7 +418,7 @@ function setInputMode(mode) {
 const batchToggle = $('batchToggle');
 const batchDesc = $('batchDesc');
 const BATCH_DESC_OFF = 'better off, on ngebikin soal duplikat tpi hemat token :>';
-const BATCH_DESC_ON = 'Aktif: dipecah per 10 soal. Lebih tahan terpotong, tapi soal bisa berulang.';
+const BATCH_DESC_ON = 'better off, on ngebikin soal duplikat tpi hemat token :>';
 
 batchToggle.onchange = () => {
   playClickSfx();
